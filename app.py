@@ -77,11 +77,11 @@ def pick_or_type(label: str, options: list[str], current: str = "", key: str = "
 
 def kpi_card(title, value, bg, fg, border, pct=None):
     p = f"{pct:.1f}%" if pct is not None else "&nbsp;"
-    return (f"<div style='background:{bg};padding:12px 5px;border-radius:8px;text-align:center;border:1px solid {border};"
-            f"box-shadow:0 2px 4px rgba(0,0,0,.05);margin-bottom:15px;min-height:115px;display:flex;flex-direction:column;"
-            f"justify-content:space-between'><p style='margin:0;color:{fg};font-size:13px;font-weight:700;text-transform:uppercase'>{title}</p>"
-            f"<h2 style='margin:0;color:{fg};font-size:28px;font-weight:800;padding:4px 0'>{value}</h2>"
-            f"<p style='margin:0;font-size:12px;color:{fg};font-weight:600;opacity:.8'>{p}</p></div>")
+    return (f"<div style='background:{bg};padding:6px 5px;border-radius:8px;text-align:center;border:1px solid {border};"
+            f"box-shadow:0 1px 3px rgba(0,0,0,.05);margin-bottom:6px;min-height:76px;display:flex;flex-direction:column;"
+            f"justify-content:space-between'><p style='margin:0;color:{fg};font-size:11px;font-weight:700;text-transform:uppercase'>{title}</p>"
+            f"<h2 style='margin:0;color:{fg};font-size:22px;font-weight:800;padding:0;line-height:1.2'>{value}</h2>"
+            f"<p style='margin:0;font-size:11px;color:{fg};font-weight:600;opacity:.8'>{p}</p></div>")
 
 
 def next_ref_suggestion(df: pd.DataFrame) -> str:
@@ -93,8 +93,8 @@ def next_ref_suggestion(df: pd.DataFrame) -> str:
 st.markdown("""
 <style>
     header {visibility: hidden;} #MainMenu {visibility: hidden;} footer {visibility: hidden;}
-    .block-container { padding-top: 2rem !important; padding-bottom: 1rem !important; }
-    .custom-title { margin-top:0; font-size:26px; font-weight:800; background:-webkit-linear-gradient(45deg,#1e3c72,#2a5298);
+    .block-container { padding-top: 1rem !important; padding-bottom: 1rem !important; }
+    .custom-title { margin-top:0; font-size:22px; font-weight:800; background:-webkit-linear-gradient(45deg,#1e3c72,#2a5298);
         -webkit-background-clip:text; -webkit-text-fill-color:transparent; margin-bottom:2px; line-height:1.25; }
     .custom-subtitle { color:#6c757d; font-size:14px; margin-bottom:0; }
 </style>""", unsafe_allow_html=True)
@@ -167,21 +167,26 @@ with c_title:
     st.markdown(f"<div class='custom-title'>{config.HEADER_TITLE}</div><div class='custom-subtitle'>{config.SUBTITLE}</div>",
                 unsafe_allow_html=True)
 with c_right:
-    st.text_input("Your name (shown in the activity log)", key="user_name", placeholder="e.g. Jane Doe")
+    st.text_input("Your name", key="user_name", placeholder="Your name (for the activity log)", label_visibility="collapsed")
     stretch(st.download_button, "⬇️ Download database backup", cached_snapshot(fp),
             file_name=backup.backup_filename("db"), mime="application/octet-stream",
             on_click=note_backup_download, args=("db",), key="quick_backup",
             help="A complete, restorable copy of all data (.db file).")
 
 last_dl = db.get_meta("last_backup_download")
+def _slim_note(text):
+    st.markdown(f"<div style='background:#fff8e1;border:1px solid #f3e2a9;color:#7a5b00;border-radius:6px;padding:3px 10px;"
+                f"font-size:12px;line-height:1.4;margin:2px 0 4px 0'>💾 {text}</div>", unsafe_allow_html=True)
+
+
 if df_all.shape[0]:
     if not last_dl:
-        st.warning("💾 No backup has been downloaded yet. Use **Download database backup** (top right) and keep the file somewhere safe.")
+        _slim_note("No backup downloaded yet — use <b>Download database backup</b> (top right).")
     else:
         age = (db.now().replace(tzinfo=None) - datetime.strptime(last_dl, "%Y-%m-%d %H:%M:%S")).days
         if age >= 7:
-            st.warning(f"💾 Last backup download was {age} days ago ({last_dl}). Please download a fresh backup.")
-st.markdown("<hr style='margin:10px 0;border:0;border-top:1px solid #eee'/>", unsafe_allow_html=True)
+            _slim_note(f"Last backup download was {age} days ago — please download a fresh one.")
+st.markdown("<hr style='margin:4px 0 2px 0;border:0;border-top:1px solid #eee'/>", unsafe_allow_html=True)
 
 tab_tracker, tab_summary, tab_import, tab_logs, tab_backup = st.tabs(
     ["📊 Action Items Tracker", "📈 Summary & Data Health", "📂 Import Document", "📝 Activity Log", "💾 Backup & Restore"])
@@ -311,10 +316,11 @@ with tab_tracker:
         sec_f = f2.selectbox("Section", ["All"] + section_options, key="f_sec") if len(section_options) > 1 else "All"
         resp_f = f3.selectbox("Responsible", ["All"] + resp_options, key="f_resp")
         stat_f = f4.multiselect("Status", status_options, key="f_stat")
-        f5.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+        f5.markdown("<div style='height:22px'></div>", unsafe_allow_html=True)
         over_f = f5.toggle("Overdue only", key="f_over")
         view_df = logic.apply_filters(df_all, search, sec_f, resp_f, stat_f, over_f)
-        st.caption(f"Showing {len(view_df)} of {len(df_all)} items")
+        if len(view_df) != len(df_all):
+            st.caption(f"Filtered: showing {len(view_df)} of {len(df_all)} items")
 
         k = logic.kpis(view_df)
         m1, m2, m3, m4, m5 = st.columns(5)
@@ -427,6 +433,7 @@ with tab_tracker:
         for k_, label in custom:
             gb.configure_column(f"cf_{k_}", header_name=label, width=280, **rich_opts)
 
+        action_bar = st.container()          # filled after the grid reports the selected row, but shown ABOVE the grid
         grid_opts = gb.build()
         grid_opts.pop("autoSizeStrategy", None)   # builder default "fitGridWidth" would squash every column to fit the screen
         sig = hashlib.md5(("|".join(map(str, grid_df["ref"])) + str(fp)).encode()).hexdigest()[:10]
@@ -445,18 +452,19 @@ with tab_tracker:
             sel_ref = str(sel.iloc[0]["ref"])
         elif isinstance(sel, list) and sel:
             sel_ref = str(sel[0]["ref"])
-        if sel_ref:
-            st.markdown(f"**Selected:** `{sel_ref}`")
-            b1, b2, b3, _ = st.columns([2, 2, 2, 6])
-            if stretch(b1.button, "✏️ Edit selected", type="primary"):
-                st.session_state.pop(f"snap_{sel_ref}", None)
-                edit_dialog(sel_ref)
-            if stretch(b2.button, "🕘 History"):
-                history_dialog(sel_ref)
-            if stretch(b3.button, "🗑️ Delete"):
-                delete_dialog(sel_ref)
-        else:
-            st.caption("Tick the checkbox on a row to edit, delete or see its history. Status, responsible, deadline, due date and comments can be edited directly in the table.")
+        with action_bar:
+            if sel_ref:
+                b0, b1, b2, b3, _ = st.columns([2.2, 1.6, 1.3, 1.3, 6])
+                b0.markdown(f"<div style='padding-top:6px'><b>Selected:</b> <code>{sel_ref}</code></div>", unsafe_allow_html=True)
+                if stretch(b1.button, "✏️ Edit", type="primary", key="act_edit"):
+                    st.session_state.pop(f"snap_{sel_ref}", None)
+                    edit_dialog(sel_ref)
+                if stretch(b2.button, "🕘 History", key="act_hist"):
+                    history_dialog(sel_ref)
+                if stretch(b3.button, "🗑️ Delete", key="act_del"):
+                    delete_dialog(sel_ref)
+            else:
+                st.caption("☑️ Tick a row's checkbox to edit, delete or see its history. Status, responsible, deadline, due date and comments can be edited directly in the table.")
 
         # ---- inline edits -> one transaction
         edited = grid_response["data"]
