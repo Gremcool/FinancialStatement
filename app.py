@@ -173,9 +173,6 @@ with c_right:
             on_click=note_backup_download, args=("db",), key="quick_backup",
             help="A complete, restorable copy of all data (.db file).")
 
-if not os.getenv("DATABASE_PATH") and (os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID")):
-    st.warning("⚠️ This app is running on Railway **without** the `DATABASE_PATH` variable, so data lives on temporary disk and "
-               "will be lost on the next deploy/restart. Attach a Volume and set `DATABASE_PATH` (see README) — and download backups regularly.")
 last_dl = db.get_meta("last_backup_download")
 if df_all.shape[0]:
     if not last_dl:
@@ -759,4 +756,6 @@ with tab_backup:
 
     st.divider()
     with st.expander("ℹ️ Storage details"):
+        if not os.getenv("DATABASE_PATH") and (os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID")):
+            st.caption("⚠️ `DATABASE_PATH` is not set, so data is on temporary disk and is lost on redeploy. Attach a Volume and set it (see README).")
         st.code(f"Database : {db.DB_FILE}\nBackups  : {db.BACKUP_DIR}\nTimezone : {db.TZ}\nPassword : {'set' if os.getenv('APP_PASSWORD') else 'NOT set'}", language=None)
