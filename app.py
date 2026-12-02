@@ -23,7 +23,7 @@ import db
 import exports
 import logic
 from importer import parse_action_plan
-from richtext import html_to_text, is_blank_html, plain
+from richtext import html_to_text, is_blank_html, join_people, plain, split_people
 
 st.set_page_config(page_title=config.APP_NAME, page_icon="📋", layout="wide", initial_sidebar_state="collapsed")
 
@@ -73,6 +73,16 @@ def pick_or_type(label: str, options: list[str], current: str = "", key: str = "
     sel = st.selectbox(label, opts, index=opts.index(current) if current in opts else 0, key=f"{key}_sel")
     typed = st.text_input(f"…or type a new {label.lower()}", key=f"{key}_new")
     return typed.strip() or sel
+
+
+def people_input(options: list[str], current: str, key: str) -> str:
+    """Choose one or more responsible persons/titles, and optionally type new ones (separated by ';')."""
+    cur = split_people(current)
+    opts = list(dict.fromkeys(list(options) + cur))
+    chosen = st.multiselect("Responsible person(s)", opts, default=cur, key=f"{key}_multi",
+                            help="Pick one or more. Manage the list itself in the “Manage Lists” tab.")
+    typed = st.text_input("…or add new person/title (separate several with ;)", key=f"{key}_new")
+    return join_people(chosen + split_people(typed))
 
 
 def kpi_card(title, value, bg, fg, border, pct=None):
@@ -188,12 +198,12 @@ if df_all.shape[0]:
             _slim_note(f"Last backup download was {age} days ago — please download a fresh one.")
 st.markdown("<hr style='margin:4px 0 2px 0;border:0;border-top:1px solid #eee'/>", unsafe_allow_html=True)
 
-tab_tracker, tab_summary, tab_import, tab_logs, tab_backup = st.tabs(
-    ["📊 Action Items Tracker", "📈 Summary & Data Health", "📂 Import Document", "📝 Activity Log", "💾 Backup & Restore"])
+tab_tracker, tab_summary, tab_import, tab_lists, tab_logs, tab_backup = st.tabs(
+    ["📊 Action Items Tracker", "📈 Summary & Data Health", "📂 Import Document", "⚙️ Manage Lists", "📝 Activity Log", "💾 Backup & Restore"])
 
-status_options = list(dict.fromkeys(config.STATUSES + [s for s in df_all["status"].unique() if s]))
-resp_options = sorted({r for r in df_all["responsible"] if str(r).strip()})
-section_options = list(dict.fromkeys([s for s in df_all["section"] if str(s).strip()]))
+status_options = db.get_options("status")
+resp_options = db.get_options("responsible")
+section_options = db.get_options("section")
 
 
 # =============================================================== dialogs
@@ -214,7 +224,7 @@ def edit_dialog(ref: str):
     with c1:
         sec = pick_or_type("Section", section_options, snap["section"], f"e_sec_{ref}")
     with c2:
-        resp = pick_or_type("Responsible person", resp_options, snap["responsible"], f"e_resp_{ref}")
+        resp = people_input(resp_options, snap["responsible"], f"e_resp_{ref}")
     with c3:
         status = st.selectbox("Status", status_options,
                               index=status_options.index(snap["status"]) if snap["status"] in status_options else 0, key=f"e_st_{ref}")
@@ -304,7 +314,7 @@ def history_dialog(ref: str):
 
 
 # =============================================================== TAB 1: tracker
-INLINE_COLS = ["status", "responsible", "deadline", "due_date", "comments"]
+INLINE_COLS = ["status", "deadline", "due_date", "comments"]
 
 with tab_tracker:
     if df_all.empty:
@@ -338,7 +348,7 @@ with tab_tracker:
                 n_ref = st.text_input("Ref *", value=next_ref_suggestion(df_all))
                 n_sec = pick_or_type("Section", section_options, "", "add_sec")
                 n_dl = st.text_input("Deadline for implementation", placeholder="e.g. end of September 2026")
-                n_resp = pick_or_type("Responsible person", resp_options, "", "add_resp")
+                n_resp = people_input(resp_options, "", "add_resp")
                 n_stat = st.selectbox("Initial status", status_options, index=0)
             with a2:
                 n_issue = st.text_area("Issue title / findings", height=110)
@@ -423,7 +433,7 @@ with tab_tracker:
         gb.configure_column("due_date", header_name="Due Date", width=130, editable=True, wrapText=False,
                             cellEditor="agDateStringCellEditor", cellStyle=red_if_overdue)
         gb.configure_column("days_left", header_name="Days Left", width=120, wrapText=False, valueFormatter=days_fmt, cellStyle=red_if_overdue)
-        gb.configure_column("responsible", header_name=config.FIELD_LABELS["responsible"], width=220, editable=True)
+        gb.configure_column("responsible", header_name=config.FIELD_LABELS["responsible"], width=220, minWidth=220)
         gb.configure_column("comments", header_name=config.FIELD_LABELS["comments"], width=260, editable=True,
                             cellEditor="agLargeTextCellEditor", cellEditorPopup=True,
                             cellEditorParams={"maxLength": 5000, "rows": 8, "cols": 50}, cellStyle={"whiteSpace": "pre-wrap"})
@@ -464,7 +474,7 @@ with tab_tracker:
                 if stretch(b3.button, "🗑️ Delete", key="act_del"):
                     delete_dialog(sel_ref)
             else:
-                st.caption("☑️ Tick a row's checkbox to edit, delete or see its history. Status, responsible, deadline, due date and comments can be edited directly in the table.")
+                st.caption("☑️ Tick a row's checkbox to edit, delete or see its history. Status, deadline, due date and comments can be edited directly in the table; use ✏️ Edit for responsible persons.")
 
         # ---- inline edits -> one transaction
         edited = grid_response["data"]
@@ -541,9 +551,11 @@ with tab_summary:
             st.bar_chart(counts.set_index("Status")["Items"])
 
         st.subheader("By responsible person")
-        x = pd.crosstab(df_all["responsible"].replace("", "(none)"), df_all["status"])
+        st.caption("Items with several responsible persons count once for each person.")
+        by_person = df_all.assign(r=df_all["responsible"].map(lambda v: split_people(v) or ["(none)"])).explode("r")
+        x = pd.crosstab(by_person["r"], by_person["status"])
         x["Total"] = x.sum(axis=1)
-        x["Overdue"] = df_all.assign(r=df_all["responsible"].replace("", "(none)")).groupby("r")["overdue"].sum()
+        x["Overdue"] = by_person.groupby("r")["overdue"].sum()
         stretch(st.dataframe, x.sort_values(["Overdue", "Total"], ascending=False))
         if len(section_options) > 1:
             st.subheader("By section")
@@ -637,6 +649,61 @@ with tab_import:
                     st.session_state.pop("imp_hash", None)
                     time.sleep(1.2)
                     st.rerun()
+
+
+# =============================================================== TAB: manage lists
+with tab_lists:
+    st.subheader("⚙️ Manage dropdown lists")
+    st.caption("Add, rename or remove the choices offered in the dropdowns. Renaming or removing a choice updates every item that uses it, "
+               "and is recorded in the activity log.")
+    kind = st.radio("List to manage", list(db.OPTION_LABELS), format_func=db.OPTION_LABELS.get, horizontal=True, key="ml_kind")
+    opts = db.get_options(kind)
+    usage = db.option_usage(kind)
+    protected = db.protected_options(kind)
+    lc, rc = st.columns([2, 3])
+    with lc:
+        stretch(st.dataframe, pd.DataFrame({"Choice": [("🔒 " if o in protected else "") + o for o in opts],
+                                            "Used by": [usage.get(o, 0) for o in opts]}), hide_index=True, height=420)
+        if protected:
+            st.caption("🔒 Built-in statuses drive the KPI cards and overdue logic, so they can't be renamed or removed. You can add your own (they count as open items).")
+    with rc:
+        with st.form(f"ml_add_{kind}", clear_on_submit=True):
+            hint = " (separate several with ;)" if kind == "responsible" else ""
+            new_val = st.text_input(f"➕ Add a choice{hint}", placeholder="e.g. Director of Finance and Administration" if kind == "responsible" else "")
+            if st.form_submit_button("Add"):
+                ok, added = guarded(db.add_option, kind, new_val, user())
+                if ok:
+                    st.toast("Added: " + "; ".join(added))
+                    st.rerun()
+        editable = [o for o in opts if o not in protected]
+        if editable:
+            with st.form(f"ml_ren_{kind}"):
+                old = st.selectbox("✏️ Rename a choice", editable, key=f"ml_old_{kind}")
+                ren_hint = "New name (type several separated by ; to split one choice into many)" if kind == "responsible" else "New name"
+                newn = st.text_input(ren_hint)
+                if st.form_submit_button("Rename everywhere"):
+                    backup.auto_backup("before-list-change")
+                    ok, n = guarded(db.rename_option, kind, old, newn, user())
+                    if ok:
+                        st.toast(f"Renamed ({n} item(s) updated)")
+                        st.rerun()
+            with st.form(f"ml_rm_{kind}"):
+                rm = st.selectbox("🗑️ Remove a choice", editable, key=f"ml_rm_sel_{kind}")
+                repl_opts = [""] + [o for o in opts if o != rm]
+                lbl = {"": "(none: just clear it)"} if kind != "status" else {"": "Pending"}
+                repl = st.selectbox("Items using it will get", repl_opts, format_func=lambda v: lbl.get(v, v), key=f"ml_repl_{kind}")
+                sure = st.checkbox(f"I understand this changes every item using it ({usage.get(rm, 0)} now)")
+                if st.form_submit_button("Remove"):
+                    if not sure:
+                        st.error("Tick the box to confirm.")
+                    else:
+                        backup.auto_backup("before-list-change")
+                        ok, n = guarded(db.remove_option, kind, rm, repl, user())
+                        if ok:
+                            st.toast(f"Removed ({n} item(s) updated)")
+                            st.rerun()
+        else:
+            st.caption("No custom choices to rename or remove yet.")
 
 
 # =============================================================== TAB 4: logs

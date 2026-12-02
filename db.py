@@ -19,7 +19,7 @@ import pandas as pd
 
 import config
 from deadlines import parse_deadline
-from richtext import sanitize_html
+from richtext import join_people, sanitize_html, split_people
 
 SCHEMA_VERSION = 1
 DB_FILE = os.path.abspath(os.getenv("DATABASE_PATH") or config.DEFAULT_DB_NAME)
@@ -127,6 +127,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     if "timestamp" in lhave and "ts" not in lhave:
         conn.execute("UPDATE logs SET ts = timestamp WHERE ts IS NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_logs_ref ON logs(ref)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS options (
+        kind TEXT NOT NULL, value TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, value))""")
     conn.execute("""CREATE TABLE IF NOT EXISTS trash (
         id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT, deleted_at TEXT, deleted_by TEXT, data TEXT)""")
     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -148,6 +150,7 @@ def init_db() -> None:
                 pass
             conn.execute("BEGIN IMMEDIATE")
             ensure_schema(conn)
+            sync_options(conn)
             conn.execute("COMMIT")
         finally:
             conn.close()
@@ -246,6 +249,8 @@ def _clean(field: str, value):
         return sanitize_html(v)
     if field == "comments":
         return v.strip()
+    if field == "responsible":
+        return join_people([v])
     v = re.sub(r"\s+", " ", v).strip()
     if field == "due_date" and v:
         try:
@@ -318,6 +323,9 @@ def _apply_update(conn, ref: str, changes: dict, user: str, action: str = "edit"
     if extra_changed:
         sets["extra"] = json.dumps(extra, ensure_ascii=False)
     sets["updated_at"], sets["updated_by"] = stamp(), user or "Anonymous"
+    for kind in OPTION_KINDS:
+        if kind in sets:
+            _ensure_options(conn, kind, sets[kind])
     assignments = ", ".join(f"{c}=?" for c in sets)  # column names come from the whitelist above
     conn.execute(f"UPDATE audit_items SET {assignments} WHERE ref=?", (*sets.values(), ref))
     for label, old, new in events:
@@ -402,6 +410,8 @@ def _insert(conn, ref, item, user, position=None, extra=None):
     if not due:
         due = _parse_due(vals["deadline"])
         src = "auto" if due else ""
+    for kind in OPTION_KINDS:
+        _ensure_options(conn, kind, vals.get(kind, ""))
     custom = _custom_keys(conn)
     ex = dict(extra or {})
     for k in custom:
@@ -567,3 +577,145 @@ def import_items(items: list[dict], mode: str, user: str = "Anonymous", source: 
              f"📁 Import from '{source or 'document'}' ({mode}): {res['added']} added, {res['updated']} updated, "
              f"{res['unchanged']} unchanged, {res['skipped']} skipped, {res['removed']} replaced")
     return res
+
+
+
+# ---------------------------------------------------------------- dropdown lists (options)
+OPTION_KINDS = ("responsible", "status", "section")
+OPTION_LABELS = {"responsible": "Responsible persons / titles", "status": "Statuses", "section": "Sections"}
+
+
+def _values_of(kind: str, raw) -> list[str]:
+    return split_people(raw) if kind == "responsible" else ([str(raw).strip()] if raw and str(raw).strip() else [])
+
+
+def _ensure_options(conn, kind: str, raw) -> None:
+    for v in _values_of(kind, raw):
+        conn.execute("INSERT OR IGNORE INTO options(kind,value,position) VALUES (?,?,"
+                     "(SELECT COALESCE(MAX(position),0)+1 FROM options WHERE kind=?))", (kind, v, kind))
+
+
+def sync_options(conn) -> None:
+    """Make sure every value already used by an item (and every built-in status) is an offered choice."""
+    for s in config.STATUSES:
+        _ensure_options(conn, "status", s)
+    for r in conn.execute("SELECT section, status, responsible FROM audit_items ORDER BY position, rowid").fetchall():
+        for kind in OPTION_KINDS:
+            _ensure_options(conn, kind, r[kind])
+
+
+def get_options(kind: str) -> list[str]:
+    if kind not in OPTION_KINDS:
+        raise ValueError("Unknown list.")
+    with reader() as c:
+        vals = [r["value"] for r in c.execute("SELECT value FROM options WHERE kind=? ORDER BY position, value", (kind,))]
+    if kind == "responsible":
+        return sorted(vals, key=str.lower)
+    if kind == "status":
+        return [s for s in config.STATUSES if s in vals] + [v for v in vals if v not in config.STATUSES]
+    return vals
+
+
+def option_usage(kind: str) -> dict:
+    col = {"responsible": "responsible", "status": "status", "section": "section"}[kind]
+    counts: dict = {}
+    with reader() as c:
+        for r in c.execute(f"SELECT {col} AS v FROM audit_items"):
+            for v in _values_of(kind, r["v"]):
+                counts[v] = counts.get(v, 0) + 1
+    return counts
+
+
+def protected_options(kind: str) -> set:
+    return set(config.STATUSES) if kind == "status" else set()
+
+
+def add_option(kind: str, value: str, user: str = "Anonymous") -> list[str]:
+    if kind not in OPTION_KINDS:
+        raise ValueError("Unknown list.")
+    vals = _values_of(kind, value) if kind == "responsible" else [re.sub(r"\s+", " ", value or "").strip()]
+    vals = [v for v in vals if v]
+    if not vals:
+        raise ValueError("Type a name first.")
+    added = []
+    with transaction() as conn:
+        have = {r["value"].lower() for r in conn.execute("SELECT value FROM options WHERE kind=?", (kind,))}
+        for v in vals:
+            if len(v) > 150:
+                raise ValueError("That name is too long (max 150 characters).")
+            if v.lower() in have:
+                raise ValueError(f"'{v}' is already in the list.")
+            _ensure_options(conn, kind, v)
+            added.append(v)
+        _log(conn, user, "list", f"➕ Added to {OPTION_LABELS[kind]}: " + "; ".join(added), None, OPTION_LABELS[kind], None, "; ".join(added))
+    return added
+
+
+def _cascade(conn, kind: str, old: str, new_values: list[str], user: str, label: str) -> int:
+    """Replace `old` by `new_values` in every item that uses it. Returns the number of items changed."""
+    n = 0
+    for r in conn.execute(f"SELECT ref, {kind} AS v FROM audit_items").fetchall():
+        cur = r["v"] or ""
+        if kind == "responsible":
+            toks = split_people(cur)
+            if old not in toks:
+                continue
+            out = []
+            for t in toks:
+                out.extend(new_values if t == old else [t])
+            new = join_people(out)
+        else:
+            if cur != old:
+                continue
+            new = new_values[0] if new_values else ""
+        conn.execute(f"UPDATE audit_items SET {kind}=?, updated_at=?, updated_by=? WHERE ref=?", (new, stamp(), user, r["ref"]))
+        _log(conn, user, "list", f"✏️ {r['ref']}: '{OPTION_LABELS[kind]}' updated ({label})", r["ref"], OPTION_LABELS[kind], cur, new)
+        n += 1
+    return n
+
+
+def rename_option(kind: str, old: str, new: str, user: str = "Anonymous") -> int:
+    """Rename a choice everywhere. For responsible persons, several names separated by ';' split one choice into many."""
+    if kind not in OPTION_KINDS:
+        raise ValueError("Unknown list.")
+    if old in protected_options(kind):
+        raise ValueError(f"'{old}' is a built-in status (the KPI cards and overdue logic depend on it), so it cannot be renamed.")
+    news = _values_of(kind, new) if kind == "responsible" else [re.sub(r"\s+", " ", new or "").strip()]
+    news = [v for v in news if v]
+    if not news:
+        raise ValueError("Type the new name.")
+    if news == [old]:
+        return 0
+    with transaction() as conn:
+        if not conn.execute("SELECT 1 FROM options WHERE kind=? AND value=?", (kind, old)).fetchone():
+            raise KeyError(f"'{old}' is not in the list any more.")
+        n = _cascade(conn, kind, old, news, user, f"renamed '{old}' → '{'; '.join(news)}'")
+        for v in news:
+            _ensure_options(conn, kind, v)
+        if old not in news:
+            conn.execute("DELETE FROM options WHERE kind=? AND value=?", (kind, old))
+        _log(conn, user, "list", f"🏷️ {OPTION_LABELS[kind]}: '{old}' → '{'; '.join(news)}' ({n} item(s) updated)",
+             None, OPTION_LABELS[kind], old, "; ".join(news))
+    return n
+
+
+def remove_option(kind: str, value: str, replacement: str = "", user: str = "Anonymous") -> int:
+    """Remove a choice. Items using it get `replacement` (statuses need one; for sections/people blank = just clear it)."""
+    if kind not in OPTION_KINDS:
+        raise ValueError("Unknown list.")
+    if value in protected_options(kind):
+        raise ValueError(f"'{value}' is a built-in status and cannot be removed.")
+    with transaction() as conn:
+        if not conn.execute("SELECT 1 FROM options WHERE kind=? AND value=?", (kind, value)).fetchone():
+            raise KeyError(f"'{value}' is not in the list any more.")
+        repl = [replacement] if replacement else []
+        if kind == "status" and not repl:
+            repl = ["Pending"]
+        if repl and repl[0] == value:
+            raise ValueError("Choose a different replacement.")
+        n = _cascade(conn, kind, value, repl, user, f"'{value}' removed" + (f", replaced by '{repl[0]}'" if repl else ""))
+        conn.execute("DELETE FROM options WHERE kind=? AND value=?", (kind, value))
+        for v in repl:
+            _ensure_options(conn, kind, v)
+        _log(conn, user, "list", f"🗑️ Removed from {OPTION_LABELS[kind]}: '{value}' ({n} item(s) updated)", None, OPTION_LABELS[kind], value, None)
+    return n

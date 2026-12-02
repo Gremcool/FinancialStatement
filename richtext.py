@@ -88,3 +88,18 @@ def html_to_text(value) -> str:
 def plain(value) -> str:
     """Single-line plain text (for dropdowns, search)."""
     return re.sub(r"\s+", " ", html_to_text(value)).strip()
+
+
+def split_people(value) -> list[str]:
+    """'A; B' -> ['A', 'B'] (several responsible persons are stored separated by semicolons)."""
+    out, seen = [], set()
+    for p in str(value or "").split(";"):
+        p = re.sub(r"\s+", " ", p).strip()
+        if p and p.lower() not in seen:
+            seen.add(p.lower())
+            out.append(p)
+    return out
+
+
+def join_people(people) -> str:
+    return "; ".join(split_people(";".join(people)))

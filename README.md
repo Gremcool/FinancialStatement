@@ -12,6 +12,7 @@ The first time it starts with an empty database it loads `seed/FS_Review_Action_
 | **Tracker** | Editable table. Status, responsible, deadline, due date and comments are edited in the cell; the long text fields in a rich-text editor (✏️ *Edit selected*). Search + Section / Responsible / Status / Overdue filters, KPI cards, add / delete / history per row. |
 | **Overdue tracking** | A due date is worked out from the deadline wording and compared with today. Overdue = open item past its due date (Completed, Not Applicable and Beyond Management Control are never overdue). |
 | **Summary & Data Health** | Progress, status chart, workload by responsible person, overdue and due-soon lists, and data-quality checks (no owner, no deadline, duplicates…). |
+| **Manage Lists** | Add, rename or remove the choices in the **Responsible person**, **Status** and **Section** dropdowns. Renaming updates every item that uses the choice (type several names separated by `;` to split one choice into several). Responsible is multi-select, so an item can have more than one owner. |
 | **Import Document** | Previews a Word action plan, warns about problems (blank/duplicate refs, duplicate findings), then *adds new*, *refreshes wording but keeps Status & Comments*, or *replaces everything*. All-or-nothing, with a safety backup first. |
 | **Activity Log** | Who changed what and when, with old and new values; per-row history from the tracker. |
 | **Backup & Restore** | Download the database (`.db`) or a full bundle (`.zip`: db + CSV + JSON + log). Restore from a file with validation. Automatic safety copies. Recycle bin for deleted rows. |
@@ -80,4 +81,4 @@ Run the tests: `pip install pytest && python -m pytest tests -q`
 ## Files
 
 `app.py` UI · `db.py` data layer · `importer.py` Word parser · `deadlines.py` deadline text -> date · `backup.py` snapshots/restore ·
-`exports.py` CSV/Excel/Word · `logic.py` KPIs/filters/data health · `richtext.py` sanitiser · `config.py` the only file that differs between the two trackers · `tests/` 37 automated tests.
+`exports.py` CSV/Excel/Word · `logic.py` KPIs/filters/data health · `richtext.py` sanitiser · `config.py` the only file that differs between the two trackers · `tests/` automated tests.

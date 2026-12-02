@@ -7,7 +7,7 @@ import pandas as pd
 
 import config
 from importer import duplicate_groups
-from richtext import is_blank_html, plain
+from richtext import is_blank_html, plain, split_people
 
 
 def is_open(status) -> bool:
@@ -45,7 +45,7 @@ def apply_filters(df: pd.DataFrame, search="", section="All", responsible="All",
     if section and section != "All":
         out = out[out["section"] == section]
     if responsible and responsible != "All":
-        out = out[out["responsible"] == responsible]
+        out = out[out["responsible"].map(lambda v: responsible in split_people(v))]
     if statuses:
         out = out[out["status"].isin(statuses)]
     if overdue_only and "overdue" in out:
